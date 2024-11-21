@@ -4,38 +4,46 @@ let testNumber = 0;
 
 async function runNextUrl(browser) {
   const page = await browser.newPage();
-
-  // page.on('console', msg => {
-  //   console.log('PAGE LOG:', msg.text());
-  // });
+  page.setDefaultNavigationTimeout(120000);
 
   page.on('console', async msg => {
+    let text = msg.text();
+
+    console.log('PAGE LOG:', text);
+
+    if (text.includes('Permissions policy violation')) {
+      return
+    }
+
     // this is a way to make sure the travis does not timeout
     // if the test is running for too long without any output to the console (10 minutes)
-    const text = msg.text();
+    text = msg.text();
     if (text.includes('Permissions policy violation')) {
       return;
     }
-    if (msg._text !== undefined) console.log(msg._text);
-    else {
-      testNumber++;
-      const currentClientTest =
-       await page.evaluate(() =>  __Tinytest._getCurrentRunningTestOnClient());
-      if (currentClientTest !== '') {
-        console.log(`Currently running on the client test: ${ currentClientTest }`)
-        return;
-      }
-      // If we get here is because we have not yet started the test on the client
-      const currentServerTest =
-       await page.evaluate(async () => await __Tinytest._getCurrentRunningTestOnServer());
-
-      if (currentServerTest !== '') {
-        console.log(`Currently running on the server test: ${ currentServerTest }`);
-        return;
-      }
-      // we were not able to find the name of the test, this is a way to make sure the test is still running
-      console.log(`Test number: ${ testNumber }`);
+    if (msg._text !== undefined) {
+      console.log(msg._text);
+      return
     }
+
+    testNumber++;
+
+    const currentClientTest = await page.evaluate(() =>  __Tinytest._getCurrentRunningTestOnClient());
+
+    if (currentClientTest !== '') {
+      console.log(`Currently running on the client test: ${ currentClientTest }`)
+      return;
+    }
+    // If we get here is because we have not yet started the test on the client
+    const currentServerTest =
+     await page.evaluate(async () => await __Tinytest._getCurrentRunningTestOnServer());
+
+    if (currentServerTest !== '') {
+      console.log(`Currently running on the server test: ${ currentServerTest }`);
+      return;
+    }
+    // we were not able to find the name of the test, this is a way to make sure the test is still running
+    console.log(`Test number: ${ testNumber }`);
   });
 
   if (!process.env.URL) {
@@ -43,7 +51,10 @@ async function runNextUrl(browser) {
     return;
   }
 
-  await page.goto(process.env.URL);
+  await page.goto(process.env.URL, {
+    waitUntil: 'networkidle0',
+    timeout: 60000,
+  });
 
   async function poll() {
     if (await isDone(page)) {
@@ -131,15 +142,23 @@ async function getFailed(page) {
 async function runTests() {
   console.log(`Running test with Puppeteer at ${process.env.URL}`);
 
+  const headlessOption = process.env.PUPPETEER_HEADLESS === 'true' ? true
+    : process.env.PUPPETEER_HEADLESS === 'false' ? false
+      : 'new';
+
   // --no-sandbox and --disable-setuid-sandbox must be disabled for CI compatibility
   const browser = await puppeteer.launch({
     args: [
       '--no-sandbox',
       '--disable-setuid-sandbox',
       '--disable-web-security',
+      '--disable-dev-shm-usage',
+      '--enable-logging=stderr',
+      '--v=1'
     ],
-    headless: "new",
+    headless: headlessOption,
   });
+  console.log(`Using browser: ${puppeteer.executablePath()}`);
   console.log(`Using version: ${await browser.version()}`);
   await runNextUrl(browser)
 }
