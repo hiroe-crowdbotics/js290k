@@ -31,29 +31,49 @@ export async function loadPostCss() {
     // The app doesn't have this package installed
     // Assuming the app doesn't use PostCSS
     loaded = true;
-
     return {};
- }
+  }
 
   let config;
+  let tailwindPlugin;
+  
+  // Try to load tailwindcss once
+  try {
+    const tailwind = require('tailwindcss');
+    tailwindPlugin = tailwind();
+  } catch (e) {
+    // Tailwind not found, continue without it
+  }
+
   try {
     config = await loadConfig({ meteor: true });
+    
+    // Add tailwind if it was found
+    if (tailwindPlugin) {
+      if (!config.plugins) {
+        config.plugins = [];
+      }
+      config.plugins.unshift(tailwindPlugin);
+    }
   } catch (e) {
     if (e.message.includes('No PostCSS Config found in')) {
-      // PostCSS is not used by this app
-      loaded = true;
-
-      return {};
-    }
-
-    if (e.message.includes('Cannot find module \'postcss\'')) {
+      // If we have Tailwind but no PostCSS config, create minimal config
+      if (tailwindPlugin) {
+        config = {
+          plugins: [tailwindPlugin],
+          options: {}
+        };
+      } else {
+        // Neither PostCSS config nor Tailwind found
+        loaded = true;
+        return {};
+      }
+    } else if (e.message.includes('Cannot find module \'postcss\'')) {
       return { error: missingPostCssError };
+    } else {
+      e.message = `While loading postcss config: ${e.message}`;
+      return { error: e };
     }
-
-    e.message = `While loading postcss config: ${e.message}`;
-    return {
-      error: e,
-    };
   }
 
   let postcss;
@@ -66,7 +86,6 @@ export async function loadPostCss() {
   const postcssVersion = require('postcss/package.json').version;
   const major = parseInt(postcssVersion.split('.')[0], 10);
   if (major !== 8) {
-    // TODO: should this just be a warning instead?
     const error = new Error([
       '',
       `Found version ${postcssVersion} of postcss in your node_modules`,
@@ -75,7 +94,6 @@ export async function loadPostCss() {
       'a supported version of PostCSS',
       '',
     ].join('\n'));
-
     return { error };
   }
 
@@ -85,20 +103,26 @@ export async function loadPostCss() {
 
   return { postcssConfig };
 }
-
+  
 export function usePostCss(file, postcssConfig) {
-  if (!postcssConfig) {
+  if (!postcssConfig || !postcssConfig.plugins || !postcssConfig.plugins.length) {
     return false;
   }
 
-  const excludedPackages = postcssConfig.options.excludedMeteorPackages || [];
-  const path = file.getPathInBundle();
+  // Skip excluded Meteor packages only if the file is from a package
+  if (postcssConfig.excludedMeteorPackages && 
+      file.getArch().startsWith('web.browser')) {
+    const path = file.getPathInBundle();
+    // Check if the file is from a package (packages are in the format packages/package-name/...)
+    if (path.startsWith('packages/')) {
+      const packagePath = path.split('/')[1]; // Get the package name from the path
+      if (postcssConfig.excludedMeteorPackages.includes(packagePath.replace('_', ':'))) {
+        return false;
+      }
+    }
+  }
 
-  const excluded = excludedPackages.some(name => {
-    return path.includes(`packages/${name.replace(':', '_')}`);
-  });
-
-  return !excluded;
+  return true;
 }
 
 export const watchAndHashDeps = Profile(
