@@ -463,6 +463,7 @@ Object.assign(Isopack.prototype, {
       }
 
       var plugin = pluginsByArch[arch];
+      // @italoj: try to remove this await
       await buildmessage.enterJob({
         title: "loading plugin `" + name +
             "` from package `" + self.name + "`"
@@ -470,7 +471,7 @@ Object.assign(Isopack.prototype, {
         // (XXX we do, if the isopack was locally built, which is
         // the important case for debugging. it'd be nice to get this
         // case right.)
-      }, async function () {
+      }, function () {
         // Make a new Plugin API object for this plugin.
         const Plugin = self._makePluginApi(name);
         const __meteor_bootstrap__ = {
@@ -480,10 +481,17 @@ Object.assign(Isopack.prototype, {
           startupHooks: null
         };
 
-        await plugin.load({
+        plugin.load({
           Plugin,
           Profile,
           __meteor_bootstrap__
+        }).catch(err => {
+          // If the plugin throws an error, we want to catch it and
+          // print a nice message.
+          buildmessage.error(
+            "Error loading plugin `" + name +
+              "` from package `" + self.name + "`: " + err.message,
+            { error: err });
         });
       });
     }
@@ -494,11 +502,11 @@ Object.assign(Isopack.prototype, {
     //   Plugin.registerCompiler({...}, function () { return new C; });
     //   var C = function () {...}
     // and so we want to wait for C to be defined.
-    for (const sourceProcessorSet of Object.values(self.sourceProcessors)) {
-      for (const sourceProcessor of sourceProcessorSet.allSourceProcessors) {
+    Object.values(self.sourceProcessors).forEach(sourceProcessorSet => {
+      sourceProcessorSet.allSourceProcessors.forEach(async sourceProcessor => {
         await sourceProcessor.instantiatePlugin();
-      }
-    }
+      })
+    })
 
     self._pluginsInitialized = true;
   }),
