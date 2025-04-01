@@ -848,7 +848,7 @@ class Target {
 
     await buildmessage.enterJob("building for " + this.arch, async () => {
       // Populate the list of unibuilds to load
-      await this._determineLoadOrder({
+      this._determineLoadOrder({
         packages: packages || []
       });
 
@@ -927,12 +927,12 @@ class Target {
   // - packages: an array of packages (or, properly speaking, unibuilds)
   //   to include. Each element should either be a Isopack object or a
   //   package name as a string
-  async _determineLoadOrder({packages}) {
+  _determineLoadOrder({packages}) {
     buildmessage.assertInCapture();
 
     const isopackCache = this.isopackCache;
 
-    await buildmessage.enterJob('linking the program', async () => {
+    buildmessage.enterJob('linking the program', () => {
       // Find the roots
       const rootUnibuilds = [];
       for (let p of packages) {
@@ -970,7 +970,7 @@ class Target {
       // Phase 2.
       const usedUnibuilds = {};  // Map from unibuild.id to Unibuild.
       this.usedPackages = {};  // Map from package name to true;
-      const addToGetsUsed = async function (unibuild) {
+      const addToGetsUsed = function (unibuild) {
         if (_.has(usedUnibuilds, unibuild.id)) {
           return;
         }
@@ -979,7 +979,7 @@ class Target {
           // Only track real packages, not plugin pseudo-packages.
           this.usedPackages[unibuild.pkg.name] = true;
         }
-        await compiler.eachUsedUnibuild({
+        compiler.eachUsedUnibuild({
           dependencies: unibuild.uses,
           arch: this.arch,
           isopackCache: isopackCache,
@@ -992,7 +992,7 @@ class Target {
       }.bind(this);
 
       for (const unibuild of rootUnibuilds) {
-        await addToGetsUsed(unibuild);
+        addToGetsUsed(unibuild);
       }
 
       if (buildmessage.jobHasMessages()) {
@@ -1020,7 +1020,7 @@ class Target {
 
       // This helper recursively adds unibuild's ordered dependencies to
       // this.unibuilds, then adds unibuild itself.
-      const add = async function (unibuild) {
+      const add = function (unibuild) {
         // If this has already been added, there's nothing to do.
         if (!_.has(needed, unibuild.id)) {
           return;
@@ -1036,7 +1036,7 @@ class Target {
         // eachUsedUnibuild does follow weak edges (ie, they affect the
         // ordering), but only if they point to a package in usedPackages (ie, a
         // package that SOMETHING uses strongly).
-        var processUnibuild = async function (usedUnibuild) {
+        var processUnibuild = function (usedUnibuild) {
           if (onStack[usedUnibuild.id]) {
             buildmessage.error(
                 "circular dependency between packages " +
@@ -1045,10 +1045,10 @@ class Target {
             return;
           }
           onStack[usedUnibuild.id] = true;
-          await add(usedUnibuild);
+          add(usedUnibuild);
           delete onStack[usedUnibuild.id];
         };
-        await compiler.eachUsedUnibuild({
+        compiler.eachUsedUnibuild({
           dependencies: unibuild.uses,
           arch: this.arch,
           isopackCache: isopackCache,
@@ -1075,14 +1075,14 @@ class Target {
           break;
         }
         // Now add it, after its ordered dependencies.
-        await add(needed[first]);
+        add(needed[first]);
       }
     });
   }
 
   // Run all the compiler plugins on all source files in the project. Returns an
   // array of PackageSourceBatches which contain the results of this processing.
-  async _runCompilerPlugins({
+  _runCompilerPlugins({
     minifiers = [],
     minifyMode = "development",
   }) {
@@ -2087,6 +2087,7 @@ class JsImage {
 
     const nodeModulesDirsByPackageName = new Map;
 
+    // @italojs: opportunity to use promise.all
     _.each(self.jsToLoad, item => {
       _.each(item.nodeModulesDirectories, nmd => {
         if (nmd.local) {
@@ -2122,185 +2123,197 @@ class JsImage {
     // so the loaded image has its own private universe of loaded
     // packages, and an 'Assets' symbol to help the package find its
     // static assets.
-    var failed = false;
+    let loadPromises = [];
+    
     for (const item of self.jsToLoad) {
-      if (failed) {
-        continue;
-      }
-
       let moduleStubs = Object.create(null);
       if (item.targetPath === 'packages/meteor.js') {
-        // Old versions of the Meteor package would require
-        // fibers but only use it in certain api's.
-        // Adds a stub so build plugins with old versions of the Meteor package
-        // can still work as long as they don't directly or indirectly use
-        // fibers.
-        let stubs = require('./fiber-stubs.js');
-        moduleStubs.fibers = stubs.Fiber;
-        moduleStubs['fibers/future'] = stubs.Future;
+      // Old versions of the Meteor package would require
+      // fibers but only use it in certain api's.
+      // Adds a stub so build plugins with old versions of the Meteor package
+      // can still work as long as they don't directly or indirectly use
+      // fibers.
+      let stubs = require('./fiber-stubs.js');
+      moduleStubs.fibers = stubs.Fiber;
+      moduleStubs['fibers/future'] = stubs.Future;
       }
 
       var env = Object.assign({
-        Package: ret,
-        Npm: {
-          require: Profile(function (name) {
-            return "Npm.require(" + JSON.stringify(name) + ")";
-          }, function (name, error) {
-            let fullPath;
+      Package: ret,
+      Npm: {
+        require: Profile(function (name) {
+        return "Npm.require(" + JSON.stringify(name) + ")";
+        }, function (name, error) {
+        let fullPath;
 
-            // Replace all backslashes with forward slashes, just in case
-            // someone passes a Windows-y module identifier.
-            name = name.split("\\").join("/");
+        // Replace all backslashes with forward slashes, just in case
+        // someone passes a Windows-y module identifier.
+        name = name.split("\\").join("/");
 
-            if (name in moduleStubs) {
-              return moduleStubs[name];
-            }
+        if (name in moduleStubs) {
+          return moduleStubs[name];
+        }
 
-            let resolved;
-            try {
-              resolved = require.resolve(name);
-            } catch (e) {
-              error = error || e;
-            }
+        let resolved;
+        try {
+          resolved = require.resolve(name);
+        } catch (e) {
+          error = error || e;
+        }
 
-            if (resolved &&
-                resolved === name &&
-                ! files.pathIsAbsolute(resolved)) {
-              // If require.resolve(id) === id and id is not an absolute
-              // identifier, it must be a built-in module like fs or http.
-              return require(resolved);
-            }
+        if (resolved &&
+          resolved === name &&
+          ! files.pathIsAbsolute(resolved)) {
+          // If require.resolve(id) === id and id is not an absolute
+          // identifier, it must be a built-in module like fs or http.
+          return require(resolved);
+        }
 
-            function tryLookup(nodeModulesPath, name) {
-              if (typeof nodeModulesPath !== "string") {
-                return;
-              }
+        function tryLookup(nodeModulesPath, name) {
+          if (typeof nodeModulesPath !== "string") {
+          return;
+          }
 
-              var nodeModulesTopDir = files.pathJoin(
-                  nodeModulesPath,
-                  name.split("/", 1)[0]
-              );
+          var nodeModulesTopDir = files.pathJoin(
+            nodeModulesPath,
+            name.split("/", 1)[0]
+          );
 
-              if (files.exists(nodeModulesTopDir)) {
-                return fullPath = files.convertToOSPath(
-                    files.pathJoin(nodeModulesPath, name)
-                );
-              }
-            }
+          if (files.exists(nodeModulesTopDir)) {
+          return fullPath = files.convertToOSPath(
+            files.pathJoin(nodeModulesPath, name)
+          );
+          }
+        }
 
-            let found = _.some(item.nodeModulesDirectories, nmd => {
-              // Npm.require doesn't consider local node_modules
-              // directories.
-              return ! nmd.local && tryLookup(nmd.sourcePath, name);
-            });
+        let found = _.some(item.nodeModulesDirectories, nmd => {
+          // Npm.require doesn't consider local node_modules
+          // directories.
+          return ! nmd.local && tryLookup(nmd.sourcePath, name);
+        });
 
-            if (! found &&
-                bindings.Plugin &&
-                typeof bindings.Plugin.name === "string") {
-              // If this package is part of a build plugin, try looking up
-              // the requested module in any node_modules directories
-              // belonging to the plugin package, as declared by
-              //
-              //   Package.registerBuildPlugin({
-              //     name: "this-plugin-name",
-              //     ...
-              //     npmDependencies: { name: version, ... }
-              //   });
-              //
-              // in the parent package (e.g. ecmascript, coffeescript).
-              const nmdSourcePaths =
-                  nodeModulesDirsByPackageName.get(bindings.Plugin.name);
-              if (Array.isArray(nmdSourcePaths)) {
-                found = _.some(nmdSourcePaths, sourcePath => {
-                  return tryLookup(sourcePath, name);
-                });
-              }
-            }
+        if (! found &&
+          bindings.Plugin &&
+          typeof bindings.Plugin.name === "string") {
+          // If this package is part of a build plugin, try looking up
+          // the requested module in any node_modules directories
+          // belonging to the plugin package, as declared by
+          //
+          //   Package.registerBuildPlugin({
+          //     name: "this-plugin-name",
+          //     ...
+          //     npmDependencies: { name: version, ... }
+          //   });
+          //
+          // in the parent package (e.g. ecmascript, coffeescript).
+          const nmdSourcePaths =
+            nodeModulesDirsByPackageName.get(bindings.Plugin.name);
+          if (Array.isArray(nmdSourcePaths)) {
+          found = _.some(nmdSourcePaths, sourcePath => {
+            return tryLookup(sourcePath, name);
+          });
+          }
+        }
 
-            found = found || tryLookup(devBundleLibNodeModulesDir, name);
-            found = found || tryLookup(appNodeModules, name);
+        found = found || tryLookup(devBundleLibNodeModulesDir, name);
+        found = found || tryLookup(appNodeModules, name);
 
-            if (found) {
-              return require(fullPath);
-            }
+        if (found) {
+          return require(fullPath);
+        }
 
-            if (appDir && resolved) {
-              const isOutsideAppDir =
-                  files.pathRelative(appDir, resolved).startsWith("..");
+        if (appDir && resolved) {
+          const isOutsideAppDir =
+            files.pathRelative(appDir, resolved).startsWith("..");
 
-              if (! isOutsideAppDir) {
-                return require(resolved);
-              }
-            }
+          if (! isOutsideAppDir) {
+          return require(resolved);
+          }
+        }
 
-            throw error || new Error(
-                "Cannot find module " + JSON.stringify(name)
-            );
-          })
+        throw error || new Error(
+          "Cannot find module " + JSON.stringify(name)
+        );
+        })
+      },
+
+      /**
+       * @summary The namespace for Assets functions, lives in the bundler.
+       * @namespace
+       * @name Assets
+       */
+      Assets: {
+
+        /**
+         * @summary Retrieve the contents of the static server asset as a UTF8-encoded string.
+         * @locus Server
+         * @memberOf Assets
+         * @param {String} assetPath The path of the asset, relative to the application's `private` subdirectory.
+         * @param {Function} [asyncCallback] Optional callback, which is called asynchronously with the error or result after the function is complete. If not provided, the function runs synchronously.
+         */
+        getTextAsync: function (assetPath) {
+        return getAsset(item.assets, assetPath, "utf8");
         },
 
         /**
-         * @summary The namespace for Assets functions, lives in the bundler.
-         * @namespace
-         * @name Assets
+         * @summary Retrieve the contents of the static server asset as an [EJSON Binary](#ejson_new_binary).
+         * @locus Server
+         * @memberOf Assets
+         * @param {String} assetPath The path of the asset, relative to the application's `private` subdirectory.
+         * @param {Function} [asyncCallback] Optional callback, which is called asynchronously with the error or result after the function is complete. If not provided, the function runs synchronously.
          */
-        Assets: {
-
-          /**
-           * @summary Retrieve the contents of the static server asset as a UTF8-encoded string.
-           * @locus Server
-           * @memberOf Assets
-           * @param {String} assetPath The path of the asset, relative to the application's `private` subdirectory.
-           * @param {Function} [asyncCallback] Optional callback, which is called asynchronously with the error or result after the function is complete. If not provided, the function runs synchronously.
-           */
-          getTextAsync: function (assetPath) {
-            return getAsset(item.assets, assetPath, "utf8");
-          },
-
-          /**
-           * @summary Retrieve the contents of the static server asset as an [EJSON Binary](#ejson_new_binary).
-           * @locus Server
-           * @memberOf Assets
-           * @param {String} assetPath The path of the asset, relative to the application's `private` subdirectory.
-           * @param {Function} [asyncCallback] Optional callback, which is called asynchronously with the error or result after the function is complete. If not provided, the function runs synchronously.
-           */
-          getBinaryAsync: function (assetPath) {
-            return getAsset(item.assets, assetPath, undefined);
-          }
+        getBinaryAsync: function (assetPath) {
+        return getAsset(item.assets, assetPath, undefined);
         }
+      }
       }, bindings || {});
 
       if (item.targetPath === "packages/modules-runtime.js") {
-        env.npmRequire = self._makeNpmRequire(nodeModulesDirsByPackageName);
-        env.Profile = Profile;
+      env.npmRequire = self._makeNpmRequire(nodeModulesDirsByPackageName);
+      env.Profile = Profile;
       }
 
+      // Create a promise for each file and add it to the array
+      const loadPromise = (async () => {
       try {
         // XXX XXX Get the actual source file path -- item.targetPath
         // is not actually correct (it's the path in the bundle rather
         // than in the source tree).
         await files.runJavaScript(item.source.toString('utf8'), {
-          filename: item.targetPath,
-          symbols: env,
-          sourceMap: item.sourceMap,
-          sourceMapRoot: item.sourceMapRoot
+        filename: item.targetPath,
+        symbols: env,
+        sourceMap: item.sourceMap,
+        sourceMapRoot: item.sourceMapRoot
         });
+        return true;
       } catch (e) {
         buildmessage.exception(e);
-        // Recover by skipping the rest of the load
-        failed = true;
-        return;
+        return false;
       }
+      })();
+      
+      loadPromises.push(loadPromise);
     }
-
-    if (ret['core-runtime']) {
-      var promise = ret['core-runtime'].waitUntilAllLoaded();
-      if (promise) {
-        await promise
+    
+    // Run all load promises in parallel
+    return Promise.all(loadPromises)
+      .then(results => {
+      // Check if any load failed
+      const failed = results.includes(false);
+      if (failed) {
+        // Some files failed to load
+        buildmessage.error("Failed to load some JavaScript files");
       }
-    }
-
-    return ret;
+      
+      if (ret['core-runtime']) {
+        var promise = ret['core-runtime'].waitUntilAllLoaded();
+        if (promise) {
+        return promise.then(() => ret);
+        }
+      }
+      
+      return ret;
+      });
   }
 
   // Create an npmRequire function suitable for use in the
