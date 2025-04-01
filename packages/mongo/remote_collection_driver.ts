@@ -119,9 +119,32 @@ MongoInternals.defaultRemoteCollectionDriver = once((): RemoteCollectionDriver =
 
   const driver = new RemoteCollectionDriver(mongoUrl, connectionOptions);
 
-  // Initialize database connection on startup
+  const connectToRemoteDatabase = async (retries = 3, _error = new Error('Failed to connect to remote database')) => {
+    if (retries === 0) throw _error;
+    try {
+      await driver.mongo.client.connect();
+    } catch (error) {
+      // Fix an issue with development mode crashing on idle
+      // https://github.com/meteor/meteor/issues/13108
+      if (
+        Meteor.isDevelopment &&
+        (error?.message?.includes('PoolClearedOnNetworkError') ||
+          error?.message?.includes('server monitor timeout') ||
+          error?.message?.includes('MongoNetworkTimeoutError'))
+      ) {
+        return await connectToRemoteDatabase(retries - 1, error);  // Do reconnect for these specific errors in development mode
+      }
+      throw error; // Re-throw the error for other cases
+    }
+  };
+// Initialize database connection on startup
   Meteor.startup(async (): Promise<void> => {
-    await driver.mongo.client.connect();
+    driver.mongo.client.on('connectionPoolCleared', async event => {
+      console.log('connectionPoolCleared', event);
+      return await connectToRemoteDatabase();
+    });
+
+    return await connectToRemoteDatabase();
   });
 
   return driver;
